@@ -29,9 +29,9 @@ public sealed class BatteryParsingTests
 
         Assert.Equal([
             new DeviceBattery("MX Keys", 80, "keyboard", null),
-            new DeviceBattery("AirPods A", 72, "headphones", null),
-            new DeviceBattery("AirPods B", 48, "headphones", null),
-            new DeviceBattery("Headset Z", 25, "headphones", null)
+            new DeviceBattery("AirPods A", 72, "headphones", null, "bt_airpods_a", "AirPods A (Bluetooth)"),
+            new DeviceBattery("AirPods B", 48, "headphones", null, "bt_airpods_b", "AirPods B (Bluetooth)"),
+            new DeviceBattery("Headset Z", 25, "headphones", null, "bt_headset_z", "Headset Z (Bluetooth)")
         ], devices);
     }
 }

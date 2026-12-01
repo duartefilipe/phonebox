@@ -167,27 +167,27 @@ public class BatteryTests
         => Assert.Equal(expectedKind, BatteryMonitor.RazerKindFromPid(pid));
 
     [Fact]
-    public void MergeRazerIntoBluetooth_PreservesBluetoothDuplicatesAndCollapsesCableWithDongle()
+    public void MergeRazerIntoBluetooth_PreservesDistinctDevicesAndDuplicateBluetoothEntries()
     {
         var bluetooth = new[]
         {
             new DeviceBattery("Office Mouse", 60, "mouse", null),
             new DeviceBattery("office mouse", 40, "mouse", null),
-            new DeviceBattery("Razer Basilisk V3 Pro", 45, "mouse", null),
+            new DeviceBattery("Razer Basilisk V3 Pro", 45, "mouse", null, "bt_basilisk", "Basilisk (Bluetooth)"),
         };
         var hid = new[]
         {
-            new DeviceBattery("Razer Basilisk V3 Pro", 46, "mouse", false), // wireless dongle
-            new DeviceBattery("Razer Basilisk V3 Pro", 47, "mouse", true),  // USB cable
+            new DeviceBattery("Razer Basilisk V3 Pro", 46, "mouse", false, "razer_wireless", "Basilisk (receiver)"),
+            new DeviceBattery("Razer Basilisk V3 Pro", 47, "mouse", true, "razer_cable", "Basilisk (cable)"),
             new DeviceBattery("Razer BlackWidow V3 Pro", 80, "keyboard", false),
         };
 
         var merged = BatteryMonitor.MergeRazerIntoBluetooth(bluetooth, hid);
-        Assert.Equal(4, merged.Count);
+        Assert.Equal(5, merged.Count);
         Assert.Equal(2, merged.Count(d => string.Equals(d.Name, "Office Mouse", StringComparison.OrdinalIgnoreCase)));
-        var mouse = Assert.Single(merged, d => d.Name == "Razer Basilisk V3 Pro");
-        Assert.True(mouse.Charging);
-        Assert.Equal(47, mouse.Level);
+        var mice = merged.Where(d => d.Name == "Razer Basilisk V3 Pro").ToArray();
+        Assert.Equal(2, mice.Length);
+        Assert.Equal(["razer_wireless", "razer_cable"], mice.Select(d => d.Id));
     }
 
     [Fact]

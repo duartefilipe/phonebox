@@ -2098,6 +2098,7 @@ function optionField(w, o, onValChange) {
         set(o.key, cfg.pages.map((x) => x.id).filter((id) => id && (id === p.id ? e.target.checked : cur().includes(id))));
       } }), rich(`${p.icon || ''} ${p.title || p.id}`.trim())))));
     }
+    case 'battery-devices': return batteryDevicesEditor(w, o, set);
     case 'ha-items': return haItemsEditor(w, o, set);
     case 'steam-games': return steamGamesEditor(w, o, set);
     case 'plex-playlists': return plexPlaylistsEditor(w, o, set);
@@ -2111,6 +2112,36 @@ function optionField(w, o, onValChange) {
       return field(h('input', { type: 'text', value: v ?? '', oninput: (e) => set(o.key, e.target.value) }),
         w.type === 'push' && o.key === 'key' ? h('span', { class: 'hint' }, t('s.js.pushHint')) : null);
   }
+}
+
+// Device batteries: tick the wireless devices the widget shows, read from the agent when the editor opens. None
+// ticked shows all of them; a device that is gone stays ticked until it is unticked.
+function batteryDevicesEditor(w, o, set) {
+  const cur = () => { const x = optVal(w, o); return Array.isArray(x) ? x.map(String) : []; };
+  const box = h('div', { class: 'opts' }, h('span', { class: 'hint' }, t('w.loading')));
+  const draw = (devices) => {
+    const choices = [{ id: 'phone', name: tc('Panel phone'), detail: tc('Phone battery') }, ...devices];
+    const names = new Map(choices.map((d) => [d.id, d.detail ? `${d.name} · ${d.detail}` : d.name]));
+    const ids = [...choices.map((d) => d.id), ...cur().filter((id) => !names.has(id))];
+    if (!ids.length) { box.replaceChildren(h('span', { class: 'hint' }, t('s.js.unavailable'))); return; }
+    box.replaceChildren(...ids.map((id) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: cur().includes(id), onchange: (e) => {
+      const rest = cur().filter((x) => x !== id);
+      set(o.key, e.target.checked ? [...rest, id] : rest);
+    } }), names.get(id) ?? `${t('s.js.unavailable')} ${id}`)));
+  };
+  let attempts = 0;
+  const load = () => fetch('/api/batteries').then((r) => (r.ok ? r.json() : Promise.reject()))
+    .then((data) => {
+      const devices = (data.devices || []).filter((d) => d.id && d.id !== 'phone');
+      draw(devices);
+      if (!devices.length && attempts++ < 5) {
+        box.replaceChildren(h('span', { class: 'hint' }, t('w.loading')));
+        setTimeout(load, 1500);
+      }
+    })
+    .catch(() => box.replaceChildren(h('span', { class: 'hint' }, t('s.js.unavailable'))));
+  load();
+  return field(box, h('button', { class: 'btn sm', onclick: load }, t('s.js.refresh')));
 }
 
 // Steam library: tick the favorite games, read from Steam's files on this computer when the editor opens. They come

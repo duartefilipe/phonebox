@@ -4,7 +4,10 @@ using System.Text.Json;
 namespace PhoneBox.Agent;
 
 /// <param name="Kind">headphones, mouse, keyboard, controller, laptop or other (for the icon).</param>
-public sealed record DeviceBattery(string Name, int Level, string Kind, bool? Charging);
+/// <param name="Id">Stable id the widget options can select ("bt_<mac>", "razer_<pid>", "upower_<sysfs name>", "hid_<vid>_<pid>"); empty when unknown.</param>
+/// <param name="Detail">Model / VID:PID / source, shown when the widget asks for details.</param>
+/// <param name="Status">"ok" when a level was read, "off" when the device is off, "sleep" when it is asleep, "na" when the maker does not report a level (e.g. a 2.4 GHz dongle without telemetry).</param>
+public sealed record DeviceBattery(string Name, int Level, string Kind, bool? Charging, string Id = "", string Detail = "", string Status = "ok");
 
 /// <summary>
 /// Battery levels of wireless devices: headphones, mice, keyboards, controllers (and a laptop's own battery on Linux).
@@ -53,7 +56,7 @@ public sealed partial class BatteryMonitor(ILogger<BatteryMonitor> log) : Backgr
                     lock (_publishLock)
                     {
                         _btDevices = bt;
-                        _devices = SortDevices(MergeRazerIntoBluetooth(_btDevices, _razerDevices));
+                        _devices = SortDevices(WithUnsupportedDongles(MergeRazerIntoBluetooth(_btDevices, _razerDevices)));
                     }
                 }
                 catch (Exception ex) { log.LogDebug("batteries: {Msg}", ex.Message); }
@@ -67,7 +70,7 @@ public sealed partial class BatteryMonitor(ILogger<BatteryMonitor> log) : Backgr
                         lock (_publishLock)
                         {
                             _razerDevices = razer;
-                            _devices = SortDevices(MergeRazerIntoBluetooth(_btDevices, _razerDevices));
+                            _devices = SortDevices(WithUnsupportedDongles(MergeRazerIntoBluetooth(_btDevices, _razerDevices)));
                         }
                     }, ct);
                 }
@@ -82,6 +85,23 @@ public sealed partial class BatteryMonitor(ILogger<BatteryMonitor> log) : Backgr
 
     private static List<DeviceBattery> SortDevices(IEnumerable<DeviceBattery> list)
         => list.OrderBy(d => d.Kind == "laptop" ? 1 : 0).ThenBy(d => d.Name).ToList();
+
+#if WINDOWS
+    /// <summary>Adds connected 2.4 GHz dongles without battery telemetry (status "na").</summary>
+    private List<DeviceBattery> WithUnsupportedDongles(IReadOnlyList<DeviceBattery> devices)
+    {
+        try
+        {
+            var extra = WindowsUnsupportedDongles();
+            return extra.Count == 0 ? devices.ToList() : devices.Concat(extra).ToList();
+        }
+        catch (Exception ex)
+        {
+            log.LogDebug("batteries (unsupported dongles): {Msg}", ex.Message);
+            return devices.ToList();
+        }
+    }
+#endif
 
 #if !WINDOWS
     private static IReadOnlyList<DeviceBattery> Read()
@@ -105,6 +125,57 @@ public sealed partial class BatteryMonitor(ILogger<BatteryMonitor> log) : Backgr
 
 #if WINDOWS
     // ---------------------------------------------------------------- Windows
+    // 2.4 GHz receivers whose firmware never reports a battery level to the PC (the maker does not expose it).
+    // Shown as connected with status "na" so the panel can say why there is no percentage.
+    private static readonly (ushort Vid, ushort Pid)[] UnsupportedDongleIds =
+    [
+        (0x062A, 0x38B3), (0x062A, 0x8519), // Redragon / MosArt 2.4G keyboard receivers
+        (0x258A, 0x010C),                    // Sinowealth 2.4G receiver
+    ];
+
+    /// <summary>2.4 GHz dongles known not to expose battery telemetry to the PC.</summary>
+    internal static List<DeviceBattery> WindowsUnsupportedDongles()
+    {
+        var guid = new Guid("4D1E55B2-F16F-11CF-88CB-001111000030"); // HID interface class
+        var set = SetupDiGetClassDevsW(ref guid, null, IntPtr.Zero, 0x02 | 0x10); // DIGCF_PRESENT | DIGCF_DEVICEINTERFACE
+        if (set == IntPtr.Zero || set == new IntPtr(-1)) return [];
+        try
+        {
+            var ifData = new SP_DEVICE_INTERFACE_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>() };
+            var devData = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
+            var out_ = new List<DeviceBattery>();
+            for (uint i = 0; SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, i, ref ifData); i++)
+            {
+                SetupDiGetDeviceInterfaceDetailW(set, ref ifData, IntPtr.Zero, 0, out var req, IntPtr.Zero);
+                if (req == 0) continue;
+                var mem = Marshal.AllocHGlobal((int)req);
+                try
+                {
+                    Marshal.WriteInt32(mem, IntPtr.Size == 8 ? 8 : 6);
+                    if (!SetupDiGetDeviceInterfaceDetailW(set, ref ifData, mem, req, out _, ref devData)) continue;
+                    var path = Marshal.PtrToStringUni(IntPtr.Add(mem, 4));
+                    if (string.IsNullOrEmpty(path)) continue;
+                    using var handle = CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                    if (handle.IsInvalid) continue;
+                    var attrs = new HIDD_ATTRIBUTES { Size = (uint)Marshal.SizeOf<HIDD_ATTRIBUTES>() };
+                    if (!HidD_GetAttributes(handle, ref attrs)) continue;
+                    if (!UnsupportedDongleIds.Contains((attrs.VendorID, attrs.ProductID))) continue;
+                    var sb = new System.Text.StringBuilder(256);
+                    var prod = HidD_GetProductString(handle, sb, (uint)(sb.Capacity * 2)) && sb.Length > 0 ? sb.ToString().Trim() : "";
+                    var physicalId = GetPhysicalDeviceId(path, devData.DevInst);
+                    var suffix = physicalId.Length > 4 ? physicalId[^4..] : physicalId;
+                    var id = $"hid_{attrs.VendorID:x4}_{attrs.ProductID:x4}_{physicalId}";
+                    if (out_.Any(d => d.Id == id)) continue;
+                    out_.Add(new DeviceBattery($"Keyboard · {suffix}", -1, "keyboard", null, id,
+                        $"2.4 GHz keyboard ({attrs.VendorID:X4}:{attrs.ProductID:X4}{(prod.Length > 0 ? " — " + prod : "")}; receiver does not report %)", "na"));
+                }
+                finally { Marshal.FreeHGlobal(mem); }
+            }
+            return out_;
+        }
+        finally { SetupDiDestroyDeviceInfoList(set); }
+    }
+
     private static List<DeviceBattery> Windows()
     {
         var found = new List<(string Name, int Level, string Id)>();
@@ -135,17 +206,28 @@ public sealed partial class BatteryMonitor(ILogger<BatteryMonitor> log) : Backgr
         }
         finally { SetupDiDestroyDeviceInfoList(set); }
 
+        found = found.GroupBy(f =>
+        {
+            var addr = System.Text.RegularExpressions.Regex.Match(f.Id, @"DEV_([0-9A-F]{12})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            return addr.Success
+                ? addr.Groups[1].Value
+                : System.Text.RegularExpressions.Regex.Replace(f.Id.ToLowerInvariant(), @"[^a-z0-9]+", "_").Trim('_');
+        }, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+
         // the same model paired twice (e.g. a mouse on two Easy-Switch channels): tell them apart by the address
         return found.Select(f =>
         {
             var dupes = found.Count(x => string.Equals(x.Name, f.Name, StringComparison.OrdinalIgnoreCase)) > 1;
             var addr = System.Text.RegularExpressions.Regex.Match(f.Id, @"DEV_([0-9A-F]{12})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             var name = dupes && addr.Success ? $"{f.Name} ({addr.Groups[1].Value[^4..]})" : f.Name;
-            return new DeviceBattery(name, f.Level, KindOf(f.Name), null);
+            var fallbackId = System.Text.RegularExpressions.Regex.Replace(f.Id.ToLowerInvariant(), @"[^a-z0-9]+", "_").Trim('_');
+            var id = addr.Success ? $"bt_{addr.Groups[1].Value.ToLowerInvariant()}" : $"bt_{fallbackId}";
+            return new DeviceBattery(name, f.Level, KindOf(f.Name), null, id, $"{f.Name} (Bluetooth)");
         }).ToList();
     }
 
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SetupDiGetClassDevsW(IntPtr guid, string? enumerator, IntPtr parent, uint flags);
+    [DllImport("setupapi.dll")] private static extern IntPtr SetupDiGetClassDevsW(ref Guid guid, string? enumerator, IntPtr parent, uint flags);
     [DllImport("setupapi.dll")] private static extern bool SetupDiEnumDeviceInfo(IntPtr set, uint index, ref SP_DEVINFO_DATA data);
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode)] private static extern bool SetupDiGetDeviceInstanceIdW(IntPtr set, ref SP_DEVINFO_DATA data, char[] id, int size, out int required);
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode)] private static extern bool SetupDiGetDevicePropertyW(IntPtr set, ref SP_DEVINFO_DATA data, ref DEVPROPKEY key, out uint type, byte[] buffer, uint size, out uint required, uint flags);
@@ -171,7 +253,9 @@ public sealed partial class BatteryMonitor(ILogger<BatteryMonitor> log) : Backgr
             var name = Field("model") is { Length: > 0 } m ? m : kind == "laptop" ? "Laptop" : file;
             if (kind == "laptop") name = "This laptop";
             var state = Field("state");
-            list.Add(new DeviceBattery(name, Math.Clamp(level, 0, 100), kind ?? KindOf(name), state is null ? null : state is "charging" or "fully-charged"));
+            var status = state is "discharging" or "fully-charged" or "charging" or "pending-charge" ? "ok" : "off";
+            list.Add(new DeviceBattery(name, Math.Clamp(level, 0, 100), kind ?? KindOf(name), state is null ? null : state is "charging" or "fully-charged",
+                $"upower_{file}", $"{name} (UPower)", status));
         }
         return list;
     }
@@ -189,7 +273,12 @@ public sealed partial class BatteryMonitor(ILogger<BatteryMonitor> log) : Backgr
             var p = System.Text.RegularExpressions.Regex.Match(line, "\"Product\" = \"(.+)\"");
             if (p.Success) product = p.Groups[1].Value;
             var b = System.Text.RegularExpressions.Regex.Match(line, "\"BatteryPercent\" = (\\d+)");
-            if (b.Success && product is not null) { list.Add(new DeviceBattery(product, int.Parse(b.Groups[1].Value), KindOf(product), null)); product = null; }
+            if (b.Success && product is not null)
+            {
+                var id = System.Text.RegularExpressions.Regex.Replace(product.ToLowerInvariant(), @"[^a-z0-9]+", "_").Trim('_');
+                list.Add(new DeviceBattery(product, int.Parse(b.Groups[1].Value), KindOf(product), null, $"hid_{id}", $"{product} (ioreg)"));
+                product = null;
+            }
         }
         // AirPods and other headphones: system_profiler lists their battery levels
         try
@@ -227,7 +316,8 @@ public sealed partial class BatteryMonitor(ILogger<BatteryMonitor> log) : Backgr
                     var levels = new[] { Level("device_batteryLevelLeft"), Level("device_batteryLevelRight"), Level("device_batteryLevelMain") }.Where(x => x is not null).ToList();
                     if (levels.Count == 0 || list.Any(d => d.Name == prop.Name)) continue;
                     var kind = KindOf(prop.Name);
-                    list.Add(new DeviceBattery(prop.Name, levels.Min()!.Value, kind is "other" ? "headphones" : kind, null));
+                    var id = System.Text.RegularExpressions.Regex.Replace(prop.Name.ToLowerInvariant(), @"[^a-z0-9]+", "_").Trim('_');
+                    list.Add(new DeviceBattery(prop.Name, levels.Min()!.Value, kind is "other" ? "headphones" : kind, null, $"bt_{id}", $"{prop.Name} (Bluetooth)"));
                 }
             }
         }

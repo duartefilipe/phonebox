@@ -45,29 +45,39 @@ W.batteries = {
   needs: ['tick'],
   create(box, { o }) {
     const low = +o.low || 20;
+    const detail = o.detail === true;
     let data = null, lastKey = '';
     const list = h('div', 'bt-list');
     box.append(h('div', 'w-title', o.title || en('Batteries')), list);
     const load = async () => { try { data = await api('/batteries'); } catch (_) {} };
+    const statusLabel = (d) => d.status === 'off' ? tp('Off')
+      : d.status === 'sleep' ? tp('Asleep')
+        : d.status === 'na' ? tp('No telemetry')
+          : tp('No battery level reported');
     const render = () => {
-      const devices = [...(data?.devices || [])];
+      let devices = [...(data?.devices || [])];
       if (o.phone !== false && bridge) {
-        try { const b = JSON.parse(bridge.battery()); if (b.level >= 0) devices.push({ name: tp('This phone'), level: b.level, kind: 'phone', charging: b.plugged }); } catch (_) {}
+        try { const b = JSON.parse(bridge.battery()); if (b.level >= 0) devices.push({ id: 'phone', name: tp('This phone'), level: b.level, kind: 'phone', charging: b.plugged, status: 'ok' }); } catch (_) {}
       }
-      const key = JSON.stringify([devices, box.clientHeight]);
+      const picked = Array.isArray(o.devices) ? o.devices.map(String) : [];
+      if (picked.length) devices = devices.filter((d) => picked.includes(String(d.id || '')));
+      if (o.sort === 'level-asc') devices.sort((a, b) => (a.level < 0 ? 101 : a.level) - (b.level < 0 ? 101 : b.level));
+      else if (o.sort === 'level-desc') devices.sort((a, b) => (b.level < 0 ? -1 : b.level) - (a.level < 0 ? -1 : a.level));
+      const key = JSON.stringify([devices, box.clientHeight, detail]);
       if (key === lastKey) return;
       lastKey = key;
       if (!data && !devices.length) { list.replaceChildren(h('div', 'empty', t('w.loading'))); return; }
       if (!devices.length) { list.replaceChildren(h('div', 'empty', tp('No wireless devices report a battery level'))); return; }
       list.replaceChildren(...devices.map((d) => {
-        const col = d.level <= low ? '#ef4444' : d.level <= low * 2 ? '#f59e0b' : '#22c55e';
-        const row = h('div', 'bt-row' + (d.level <= low ? ' low' : ''),
+        const hasLevel = d.level >= 0;
+        const col = !hasLevel ? '#9ca3af' : d.level <= low ? '#ef4444' : d.level <= low * 2 ? '#f59e0b' : '#22c55e';
+        const row = h('div', 'bt-row' + (hasLevel && d.level <= low ? ' low' : '') + (detail ? ' bt-detail' : ''),
           h('span', 'bt-ico', emo(BAT_ICONS[d.kind] || '🔋')),
-          h('span', 'bt-name', d.name),
+          h('span', 'bt-name', detail && d.detail ? h('span', 'bt-sub', d.name, h('i', 'bt-det', d.detail)) : d.name),
           h('span', 'bt-bar', h('i')),
-          h('b', 'bt-pct', d.charging ? emo('⚡') : '', d.level + '%'));
+          h('b', 'bt-pct', hasLevel ? (d.charging ? emo('⚡') : '') + d.level + '%' : statusLabel(d)));
         row.style.setProperty('--c', col);
-        row.style.setProperty('--v', d.level / 100);
+        row.style.setProperty('--v', hasLevel ? d.level / 100 : 0);
         return row;
       }));
     };

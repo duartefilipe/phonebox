@@ -290,20 +290,33 @@ public sealed partial class BatteryMonitor
     }
 
     /// <summary>
-    /// Merges Razer HID readings by product name (preferring an entry with charging state when both a cable
-    /// and a wireless dongle for the same model are connected) into the Bluetooth list without collapsing
-    /// duplicate Bluetooth entries.
+    /// Merges one Razer HID reading into each matching Bluetooth entry by product name, preferring charging
+    /// state when both sources expose the same device. Distinct HID readings and duplicate Bluetooth entries
+    /// remain selectable instead of being collapsed by their shared product name.
     /// </summary>
     internal static List<DeviceBattery> MergeRazerIntoBluetooth(IEnumerable<DeviceBattery> bluetooth, IEnumerable<DeviceBattery> razer)
     {
         var list = bluetooth.ToList();
+        var matched = new HashSet<int>();
         foreach (var r in razer)
         {
-            var idx = list.FindIndex(b => string.Equals(b.Name, r.Name, StringComparison.OrdinalIgnoreCase));
+            var idx = -1;
+            for (var i = 0; i < list.Count; i++)
+            {
+                if (!matched.Contains(i) && string.Equals(list[i].Name, r.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
             if (idx < 0)
                 list.Add(r);
-            else if (PreferDevice(r, list[idx]))
-                list[idx] = r;
+            else
+            {
+                matched.Add(idx);
+                if (PreferDevice(r, list[idx]))
+                    list[idx] = r;
+            }
         }
         return list;
     }
@@ -374,12 +387,12 @@ public sealed partial class BatteryMonitor
                                 // The Barracuda vendor collection is shareable; keep the established BlackShark
                                 // protection because Synapse can still own that receiver exclusively.
                                 if (pid == RazerBarracudaPid || !synapseRunning.Value)
-                                    dev = ReadRazerPaDevice(path, handle, pid, deadline);
+                                    dev = ReadRazerPaDevice(path, handle, pid, deadline, physicalId);
                             }
                         }
                         else if (caps.FeatureReportByteLength == RazerReportLength)
                         {
-                            dev = ReadRazerDevice(handle, pid, deadline);
+                            dev = ReadRazerDevice(handle, pid, deadline, physicalId);
                         }
 
                         if (dev is not null)
@@ -396,7 +409,7 @@ public sealed partial class BatteryMonitor
         }
         catch (Exception ex) { lastError ??= ex.Message; }
 
-        return (MergeRazerIntoBluetooth([], readings), lastError);
+        return (readings, lastError);
     }
 
     private static bool IsRazerSynapseRunning()
@@ -455,7 +468,7 @@ public sealed partial class BatteryMonitor
         return (name, knownKind);
     }
 
-    private static DeviceBattery? ReadRazerDevice(SafeFileHandle handle, int pid, long deadline)
+    private static DeviceBattery? ReadRazerDevice(SafeFileHandle handle, int pid, long deadline, string physicalId)
     {
         byte? preferred = PreferredRazerTxByPid.TryGetValue(pid, out var p) ? p : null;
         var respBuf = new byte[RazerReportLength];
@@ -474,10 +487,12 @@ public sealed partial class BatteryMonitor
         if (level is null) return null;
 
         var (name, knownKind) = ResolveRazerNameAndKind(handle, pid);
-        return new DeviceBattery(name, level.Value, knownKind ?? KindOf(name), charging);
+        var status = level.Value == 0 ? "sleep" : "ok";
+        var suffix = physicalId.Length > 4 ? physicalId[^4..] : physicalId;
+        return new DeviceBattery(name, level.Value, knownKind ?? KindOf(name), charging, $"razer_{pid:x4}_{physicalId}", $"{name} (Razer {pid:X4} · {suffix})", status);
     }
 
-    private static DeviceBattery? ReadRazerPaDevice(string path, SafeFileHandle infoHandle, int pid, long deadline)
+    private static DeviceBattery? ReadRazerPaDevice(string path, SafeFileHandle infoHandle, int pid, long deadline, string physicalId)
     {
         if (Environment.TickCount64 >= deadline) return null;
 
@@ -512,7 +527,9 @@ public sealed partial class BatteryMonitor
             bool? charging = chg is not null ? chg.Value != 0 : null;
 
             var (name, knownKind) = ResolveRazerNameAndKind(infoHandle, pid);
-            return new DeviceBattery(name, bat.Value, knownKind ?? KindOf(name), charging);
+            var status = bat.Value == 0 ? "sleep" : "ok";
+            var suffix = physicalId.Length > 4 ? physicalId[^4..] : physicalId;
+            return new DeviceBattery(name, bat.Value, knownKind ?? KindOf(name), charging, $"razer_{pid:x4}_{physicalId}", $"{name} (Razer {pid:X4} · {suffix})", status);
         }
         finally
         {

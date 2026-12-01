@@ -1007,6 +1007,13 @@ html.beat-3 .sess.busy .st, html.beat-4 .sess.shell .st, html.beat-2 .sess.waiti
 .bt-bar i { display: block; height: 100%; width: calc(var(--v) * 100%); background: var(--c); border-radius: 4px; }
 .bt-pct { text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
 .bt-row.low .bt-pct { color: #fca5a5; }
+.bt-row.bt-detail { grid-template-columns: 24px minmax(0, 1fr) auto; grid-template-rows: auto auto; row-gap: 0; }
+.bt-row.bt-detail .bt-ico { grid-row: span 2; }
+.bt-row.bt-detail .bt-name { grid-column: 2; grid-row: 1; white-space: normal; line-height: 1.15; }
+.bt-row.bt-detail .bt-bar { grid-column: 2; grid-row: 2; }
+.bt-row.bt-detail .bt-pct { grid-column: 3; grid-row: span 2; max-width: 100px; white-space: normal; line-height: 1.1; }
+.bt-sub { display: flex; flex-direction: column; min-width: 0; }
+.bt-det { font-style: normal; font-size: 11px; color: #9ca3af; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .w-obs { padding: 9px 10px; display: flex; flex-direction: column; gap: 7px; }
 .obs-top { display: flex; gap: 6px; }
 .obs-pill { flex: 1; display: flex; align-items: center; gap: 7px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .07); min-width: 0; }
