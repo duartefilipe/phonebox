@@ -156,6 +156,31 @@ public class BatteryTests
         Assert.Null(BatteryMonitor.ParseRazerBarracudaReply(reply, BatteryMonitor.RazerPaCmdCharging));
     }
 
+    [Fact]
+    public void ParseCompxResponse_ConvertsBatteryAndChargingState()
+    {
+        byte[] response = [0x08, 0x04, 0x00, 0, 0, 4, 5, 1];
+        Assert.Equal((50, true, "ok"), BatteryMonitor.ParseCompxResponse(response));
+        Assert.Equal((50, true, "ok"), BatteryMonitor.ParseCompxResponse(response, wired: true));
+
+        response[6] = 87;
+        response[7] = 0;
+        Assert.Equal((87, false, "ok"), BatteryMonitor.ParseCompxResponse(response));
+        response[6] = 0;
+        Assert.Equal((-1, false, "sleep"), BatteryMonitor.ParseCompxResponse(response));
+        Assert.Equal((-1, false, "sleep"), BatteryMonitor.ParseCompxResponse([0x08, 0x03, 0, 0, 0, 0, 5, 0]));
+    }
+
+    [Fact]
+    public void ParseHyperXResponse_MapsVoltageCurveAndCharging()
+    {
+        Assert.Equal((10, false, "ok"), BatteryMonitor.ParseHyperXResponse([0x21, 0xFF, 0x05, 0x0E, 0x59]));
+        Assert.Equal((60, false, "ok"), BatteryMonitor.ParseHyperXResponse([0x21, 0xFF, 0x05, 0x0E, 0xEF]));
+        Assert.Equal((100, true, "ok"), BatteryMonitor.ParseHyperXResponse([0x21, 0xFF, 0x05, 0x11, 0x00]));
+        Assert.Equal((-1, false, "off"), BatteryMonitor.ParseHyperXResponse([0x21, 0xFF, 0x05, 0x0B, 0xFF]));
+        Assert.Equal((-1, false, "off"), BatteryMonitor.ParseHyperXResponse([0x21, 0x01, 0x05, 0x0E, 0x59]));
+    }
+
     [Theory]
     [InlineData(0x00AB, "mouse")]
     [InlineData(0x00C1, "mouse")]

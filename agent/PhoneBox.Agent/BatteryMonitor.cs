@@ -11,7 +11,7 @@ public sealed record DeviceBattery(string Name, int Level, string Kind, bool? Ch
 
 /// <summary>
 /// Battery levels of wireless devices: headphones, mice, keyboards, controllers (and a laptop's own battery on Linux).
-///  - Windows: Bluetooth battery property via SetupAPI (what Settings › Bluetooth shows) and Razer USB HID devices.
+///  - Windows: Bluetooth battery property, Compx/Areson and HyperX USB HID devices, and Razer USB HID devices.
 ///  - Linux: UPower (BlueZ devices, Logitech receivers, the laptop battery).
 ///  - macOS: ioreg (Magic Mouse / Keyboard / Trackpad) and system_profiler (AirPods and other headphones).
 /// Read every 20 seconds (a minute on macOS, where system_profiler is slow), only while a phone shows the widget.
@@ -176,7 +176,7 @@ public sealed partial class BatteryMonitor(ILogger<BatteryMonitor> log) : Backgr
         finally { SetupDiDestroyDeviceInfoList(set); }
     }
 
-    private static List<DeviceBattery> Windows()
+    private List<DeviceBattery> Windows()
     {
         var found = new List<(string Name, int Level, string Id)>();
         var battery = new DEVPROPKEY { fmtid = new Guid("104EA319-6EE2-4701-BD47-8DDBF425BBE5"), pid = 2 };
@@ -215,7 +215,7 @@ public sealed partial class BatteryMonitor(ILogger<BatteryMonitor> log) : Backgr
         }, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
 
         // the same model paired twice (e.g. a mouse on two Easy-Switch channels): tell them apart by the address
-        return found.Select(f =>
+        var bluetooth = found.Select(f =>
         {
             var dupes = found.Count(x => string.Equals(x.Name, f.Name, StringComparison.OrdinalIgnoreCase)) > 1;
             var addr = System.Text.RegularExpressions.Regex.Match(f.Id, @"DEV_([0-9A-F]{12})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
@@ -224,6 +224,7 @@ public sealed partial class BatteryMonitor(ILogger<BatteryMonitor> log) : Backgr
             var id = addr.Success ? $"bt_{addr.Groups[1].Value.ToLowerInvariant()}" : $"bt_{fallbackId}";
             return new DeviceBattery(name, f.Level, KindOf(f.Name), null, id, $"{f.Name} (Bluetooth)");
         }).ToList();
+        return bluetooth.Concat(WindowsHidBatteries()).ToList();
     }
 
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SetupDiGetClassDevsW(IntPtr guid, string? enumerator, IntPtr parent, uint flags);

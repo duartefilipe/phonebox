@@ -223,6 +223,41 @@ public sealed partial class BatteryMonitor
         return null;
     }
 
+    internal static (int Level, bool Charging, string Status) ParseCompxResponse(ReadOnlySpan<byte> report, bool wired = false)
+    {
+        if (report.Length < 8 || report[1] != 0x04 || report[2] != 0x00 || report[6] == 0)
+            return (-1, wired, "sleep");
+
+        var level = report[6] <= 10 ? report[6] * 10 : Math.Min(100, (int)report[6]);
+        var charging = wired || (report[5] >= 4 && report[7] == 1);
+        return (level, charging, "ok");
+    }
+
+    internal static (int Level, bool Charging, string Status) ParseHyperXResponse(ReadOnlySpan<byte> report)
+    {
+        if (report.Length < 5 || report[0] != 0x21 || report[1] != 0xFF || report[2] != 0x05 || report[3] < 0x0C)
+            return (-1, false, "off");
+
+        var voltage = (report[3] << 8) | report[4];
+        if (report[3] > 0x10 || (report[3] == 0x10 && report[4] >= 20))
+            return (100, true, "ok");
+
+        ReadOnlySpan<(int Voltage, int Level)> points =
+        [
+            (3456, 0), (3673, 10), (3823, 60), (3839, 65), (3859, 70), (3969, 95), (4095, 100)
+        ];
+        if (voltage <= points[0].Voltage) return (5, false, "ok");
+        for (var i = 1; i < points.Length; i++)
+        {
+            var (x1, y1) = points[i];
+            if (voltage > x1) continue;
+            var (x0, y0) = points[i - 1];
+            var level = (int)Math.Round(y0 + (voltage - x0) * (y1 - y0) / (double)(x1 - x0));
+            return (level, false, "ok");
+        }
+        return (100, false, "ok");
+    }
+
     internal static (string? Name, string? Kind) RazerDeviceInfo(int pid)
         => RazerDevices.TryGetValue(pid, out var info) ? info : (null, null);
 
@@ -328,9 +363,182 @@ public sealed partial class BatteryMonitor
 
 #if WINDOWS
     private static readonly Guid HidInterfaceGuid = new("4D1E55B2-F16F-11CF-88CB-001111000030");
+    private static readonly Dictionary<string, (int Level, bool? Charging, long ReadAt)> CompxBatteryCache = new(StringComparer.OrdinalIgnoreCase);
     // Synapse 4 runs as RazerAppEngine; Synapse 3 runs as Razer Synapse 3 / Razer Synapse Service.
     private static readonly string[] SynapseProcessNames =
         ["RazerAppEngine", "Razer Synapse 3", "Razer Synapse Service", "RazerSynapse"];
+
+    private sealed record BatteryHidDevice(string Path, string PhysicalId, ushort Vid, ushort Pid, string Product,
+        ushort UsagePage, ushort InputLength, ushort OutputLength, ushort FeatureLength);
+
+    private List<DeviceBattery> WindowsHidBatteries()
+    {
+        var found = new List<DeviceBattery>();
+        try
+        {
+            var devices = EnumerateBatteryHidDevices();
+            var wiredCompx = devices.Any(d => d.Vid == 0x25A7 && d.Pid == 0xFA08);
+            var compxDevices = devices
+                .Where(d => (d.Vid is 0x25A7 or 0x3554) && d.UsagePage == 0xFF02 && d.FeatureLength == 17)
+                .GroupBy(d => $"{d.Vid:X4}:{d.Pid:X4}:{d.PhysicalId}", StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First());
+
+            foreach (var feature in compxDevices)
+            {
+                if (feature.Vid == 0x25A7 && feature.Pid == 0xFA07 && wiredCompx) continue;
+                var input = devices.FirstOrDefault(d => d.Vid == feature.Vid && d.Pid == feature.Pid
+                    && d.UsagePage == 0xFF01 && d.InputLength >= 17
+                    && string.Equals(d.PhysicalId, feature.PhysicalId, StringComparison.OrdinalIgnoreCase));
+                input ??= devices.FirstOrDefault(d => d.Vid == feature.Vid && d.Pid == feature.Pid
+                    && d.UsagePage == 0xFF01 && d.InputLength >= 17);
+                var wired = feature.Vid == 0x25A7 && feature.Pid == 0xFA08;
+                var reading = QueryCompxDevice(feature, input, wired);
+                if (reading is null) continue;
+
+                var id = $"compx_{feature.Vid:x4}_{feature.Pid:x4}_{feature.PhysicalId}";
+                var isKeyboard = feature.Pid == 0xFA09 || feature.Product.Contains("keyboard", StringComparison.OrdinalIgnoreCase);
+                var name = isKeyboard ? "Wireless keyboard" : "Wireless mouse";
+                var kind = isKeyboard ? "keyboard" : "mouse";
+                if (reading.Value.Level >= 0)
+                    CompxBatteryCache[id] = (reading.Value.Level, reading.Value.Charging, Environment.TickCount64);
+                else if (CompxBatteryCache.TryGetValue(id, out var cached)
+                    && Environment.TickCount64 - cached.ReadAt < 7_200_000)
+                    reading = (cached.Level, cached.Charging ?? false, "sleep");
+
+                found.Add(new DeviceBattery(name, reading.Value.Level, kind, reading.Value.Charging, id,
+                    $"{feature.Product} ({feature.Vid:X4}:{feature.Pid:X4}, Compx/Areson)", reading.Value.Status));
+            }
+
+            var hyperXDevices = devices.Where(d => d.Vid == 0x0951 && (d.Pid is 0x1723 or 0x16C4)
+                && d.UsagePage == 0xFF90 && d.OutputLength >= 20 && d.InputLength >= 20);
+            foreach (var headset in hyperXDevices.GroupBy(d => d.PhysicalId, StringComparer.OrdinalIgnoreCase).Select(g => g.First()))
+            {
+                var reading = QueryHyperXDevice(headset);
+                found.Add(new DeviceBattery("HyperX Cloud Flight Wireless", reading.Level, "headphones", reading.Charging,
+                    $"hyperx_flight_{headset.PhysicalId}", $"{headset.Product} (HyperX 2.4 GHz)", reading.Status));
+            }
+        }
+        catch (Exception ex)
+        {
+            log.LogDebug("batteries (wireless HID): {Msg}", ex.Message);
+        }
+        return found;
+    }
+
+    private static List<BatteryHidDevice> EnumerateBatteryHidDevices()
+    {
+        var guid = HidInterfaceGuid;
+        var set = SetupDiGetClassDevs(ref guid, IntPtr.Zero, IntPtr.Zero, 0x02 | 0x10);
+        if (set == IntPtr.Zero || set == new IntPtr(-1)) return [];
+        try
+        {
+            var found = new List<BatteryHidDevice>();
+            for (uint i = 0; ; i++)
+            {
+                var ifData = new SP_DEVICE_INTERFACE_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>() };
+                if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, i, ref ifData)) break;
+                SetupDiGetDeviceInterfaceDetailW(set, ref ifData, IntPtr.Zero, 0, out var required, IntPtr.Zero);
+                if (required == 0) continue;
+                var memory = Marshal.AllocHGlobal((int)required);
+                try
+                {
+                    Marshal.WriteInt32(memory, IntPtr.Size == 8 ? 8 : 6);
+                    var devData = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
+                    if (!SetupDiGetDeviceInterfaceDetailW(set, ref ifData, memory, required, out _, ref devData)) continue;
+                    var path = Marshal.PtrToStringUni(IntPtr.Add(memory, 4));
+                    if (string.IsNullOrEmpty(path)) continue;
+
+                    using var handle = CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                    if (handle.IsInvalid) continue;
+                    var attributes = new HIDD_ATTRIBUTES { Size = (uint)Marshal.SizeOf<HIDD_ATTRIBUTES>() };
+                    if (!HidD_GetAttributes(handle, ref attributes)) continue;
+                    var compx = attributes.VendorID is 0x25A7 or 0x3554;
+                    var hyperX = attributes.VendorID == 0x0951 && attributes.ProductID is 0x1723 or 0x16C4;
+                    if (!compx && !hyperX) continue;
+                    if (!TryGetHidCaps(handle, out var caps)) continue;
+
+                    var productBuffer = new StringBuilder(256);
+                    var product = HidD_GetProductString(handle, productBuffer, (uint)(productBuffer.Capacity * 2))
+                        ? productBuffer.ToString().Trim() : "";
+                    found.Add(new BatteryHidDevice(path, GetPhysicalDeviceId(path, devData.DevInst), attributes.VendorID,
+                        attributes.ProductID, product, caps.UsagePage, caps.InputReportByteLength,
+                        caps.OutputReportByteLength, caps.FeatureReportByteLength));
+                }
+                finally { Marshal.FreeHGlobal(memory); }
+            }
+            return found;
+        }
+        finally { SetupDiDestroyDeviceInfoList(set); }
+    }
+
+    private static (int Level, bool? Charging, string Status)? QueryCompxDevice(BatteryHidDevice feature, BatteryHidDevice? input, bool wired)
+    {
+        using var featureHandle = CreateFileW(feature.Path, 0xC0000000u, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (featureHandle.IsInvalid) return null;
+        SafeFileHandle? inputHandle = null;
+        try
+        {
+            if (input is not null)
+            {
+                inputHandle = CreateFileW(input.Path, 0xC0000000u, 3, IntPtr.Zero, 3, 0x40000000u, IntPtr.Zero);
+                if (inputHandle.IsInvalid) { inputHandle.Dispose(); inputHandle = null; }
+            }
+
+            var request = new byte[17];
+            request[0] = 0x08;
+            request[1] = 0x04;
+            request[16] = 0x49;
+            if (!HidD_SetFeature(featureHandle, request, (uint)request.Length)) return null;
+
+            byte[]? response = null;
+            if (inputHandle is not null && input is not null)
+            {
+                for (var attempt = 0; attempt < 3; attempt++)
+                {
+                    var buffer = new byte[Math.Max(17, (int)input.InputLength)];
+                    var read = PaOverlappedIo(false, inputHandle, buffer, 350);
+                    if (read >= 8 && buffer[1] == 0x04)
+                    {
+                        Array.Resize(ref buffer, read);
+                        response = buffer;
+                        break;
+                    }
+                    if (read == -2) break;
+                }
+            }
+
+            if (response is null)
+            {
+                Thread.Sleep(40);
+                var buffer = new byte[17];
+                buffer[0] = 0x08;
+                if (HidD_GetFeature(featureHandle, buffer, (uint)buffer.Length) && buffer[1] == 0x04)
+                    response = buffer;
+            }
+            return ParseCompxResponse(response ?? [], wired);
+        }
+        finally { inputHandle?.Dispose(); }
+    }
+
+    private static (int Level, bool Charging, string Status) QueryHyperXDevice(BatteryHidDevice device)
+    {
+        using var handle = CreateFileW(device.Path, 0xC0000000u, 3, IntPtr.Zero, 3, 0x40000000u, IntPtr.Zero);
+        if (handle.IsInvalid) return (-1, false, "off");
+
+        var request = new byte[device.OutputLength];
+        request[0] = 0x21;
+        request[1] = 0xFF;
+        request[2] = 0x05;
+        if (!WritePaOverlapped(handle, request, 400)) return (-1, false, "off");
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var (response, fatal) = ReadPaOverlapped(handle, Math.Max(20, (int)device.InputLength), 500);
+            if (fatal) break;
+            if (response is null || response.Length < 3 || response[0] != 0x21 || response[1] != 0xFF || response[2] != 0x05) continue;
+            return ParseHyperXResponse(response);
+        }
+        return (-1, false, "off");
+    }
 
     private static (List<DeviceBattery> Devices, string? Error) WindowsRazer()
     {
