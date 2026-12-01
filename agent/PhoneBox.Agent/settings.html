@@ -1475,7 +1475,7 @@ function renderPageEditor() {
         ? [t('s.hub.offlineWhen'), hubSelect(p, 'offlineSource', t('s.hub.allOff'), (s) => t('s.hub.isOff', { name: s.name }), () => {
             for (const x of cfg.pages) if (x !== p && x.offline && (x.offlineSource || '') === (p.offlineSource || '')) delete x.offline;
           })]
-        : [t('s.hub.source'), hubSelect(p, 'source', t('s.hub.first'))])] : []),
+        : [t('s.hub.source'), hubSelect(p, 'source', t('s.hub.first'), undefined, renderInspector)])] : []),
       h('div', { class: 'row', style: { gap: '6px', marginTop: '10px' } },
         h('button', { class: 'btn sm', onclick: () => openTemplates(selPage) }, t('s.js.replaceTpl')),
         h('button', { class: 'btn sm', onclick: () => { const c = JSON.parse(JSON.stringify(p)); c.id = ''; c.title += t('s.js.dupPageSuffix'); cfg.pages.splice(selPage + 1, 0, c); selPage++; renderPages(); changed(); } }, t('s.js.dupPage')),
@@ -1767,15 +1767,15 @@ function renderInspector() {
     h('p', { class: 'hint', style: { margin: '0 0 12px' } }, d.desc),
     ...(hubOn() ? [(() => {
       const o = w.options || {};
-      return h('div', { class: 'field' }, h('label', {}, t('s.hub.source')), hubSelect(o, 'source', t('s.hub.samePage'), undefined, () => { w.options = o; }));
+      return h('div', { class: 'field' }, h('label', {}, t('s.hub.source')), hubSelect(o, 'source', t('s.hub.samePage'), undefined, () => { w.options = o; renderInspector(); }));
     })()] : []),
-    ...d.options.filter((o) => optionShown(w, d, o)).flatMap((o) => [...(o.section ? [h('h4', { class: 'opt-section' }, o.section)] : []), optionField(w, o)]),
+    ...d.options.filter((o) => optionShown(w, d, o)).flatMap((o) => [...(o.section ? [h('h4', { class: 'opt-section' }, o.section)] : []), optionField(w, o, undefined, p)]),
     appearanceEditor(w, () => [cfg.display?.appearance, p.appearance], t('s.js.widgetAppearance'), true),
     h('div', { class: 'row', style: { gap: '8px' } }, num('x', t('s.js.col'), 0, gridCols() - 1), num('y', t('s.js.row'), 0, gridRows() - 1),
       num('w', t('s.js.width'), d.minW, gridCols()), num('h', t('s.js.height'), d.minH, gridRows())));
 }
 
-function renderStackWidgetsOption(w, o) {
+function renderStackWidgetsOption(w, o, page) {
   const items = getStackItems(w, o);
   // typing in a child's option must not rebuild the inspector: the field would lose its focus after one character
   const save = (rerender = true) => {
@@ -1900,7 +1900,7 @@ function renderStackWidgetsOption(w, o) {
                 item.options = item.options || {};
                 item.options[key] = val;
                 save(false);
-              }),
+              }, page),
             ])
           : [h('p', { class: 'hint', style: { margin: '2px 0 0', fontSize: '12px' } }, tc('This widget has no additional settings.'))])
       );
@@ -1965,9 +1965,9 @@ function renderStackWidgetsOption(w, o) {
   );
 }
 
-function optionField(w, o, onValChange) {
+function optionField(w, o, onValChange, page) {
   if (o.type === 'stack-widgets' || (w.type === 'stack' && o.key === 'widgets')) {
-    return renderStackWidgetsOption(w, o);
+    return renderStackWidgetsOption(w, o, page);
   }
   const v = optVal(w, o);
   const set = (key, val) => {
@@ -2098,7 +2098,7 @@ function optionField(w, o, onValChange) {
         set(o.key, cfg.pages.map((x) => x.id).filter((id) => id && (id === p.id ? e.target.checked : cur().includes(id))));
       } }), rich(`${p.icon || ''} ${p.title || p.id}`.trim())))));
     }
-    case 'battery-devices': return batteryDevicesEditor(w, o, set);
+    case 'battery-devices': return batteryDevicesEditor(w, o, set, field, page);
     case 'ha-items': return haItemsEditor(w, o, set);
     case 'steam-games': return steamGamesEditor(w, o, set);
     case 'plex-playlists': return plexPlaylistsEditor(w, o, set);
@@ -2116,7 +2116,7 @@ function optionField(w, o, onValChange) {
 
 // Device batteries: tick the wireless devices the widget shows, read from the agent when the editor opens. None
 // ticked shows all of them; a device that is gone stays ticked until it is unticked.
-function batteryDevicesEditor(w, o, set) {
+function batteryDevicesEditor(w, o, set, field, page) {
   const cur = () => { const x = optVal(w, o); return Array.isArray(x) ? x.map(String) : []; };
   const box = h('div', { class: 'opts' }, h('span', { class: 'hint' }, t('w.loading')));
   const draw = (devices) => {
@@ -2130,7 +2130,9 @@ function batteryDevicesEditor(w, o, set) {
     } }), names.get(id) ?? `${t('s.js.unavailable')} ${id}`)));
   };
   let attempts = 0;
-  const load = () => fetch('/api/batteries').then((r) => (r.ok ? r.json() : Promise.reject()))
+  const sourceId = w.options?.source || page?.source || hubInfo.sources[0]?.id;
+  const endpoint = hubOn() && sourceId ? `/api/src/${encodeURIComponent(sourceId)}/batteries` : '/api/batteries';
+  const load = () => fetch(endpoint).then((r) => (r.ok ? r.json() : Promise.reject()))
     .then((data) => {
       const devices = (data.devices || []).filter((d) => d.id && d.id !== 'phone');
       draw(devices);
