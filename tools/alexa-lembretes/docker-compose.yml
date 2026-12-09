@@ -1,0 +1,9 @@
+services:
+  alexa-lembretes:
+    build: .
+    image: alexa-lembretes:latest
+    container_name: alexa-lembretes
+    restart: unless-stopped
+    volumes:
+      # coloque o config.json (a partir do config.exemplo.json) nesta pasta do servidor
+      - ./config:/config:ro

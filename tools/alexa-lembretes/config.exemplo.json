@@ -1,0 +1,24 @@
+{
+  "homeAssistant": {
+    "url": "http://192.168.31.229:8123",
+    "token": "COLE-AQUI-O-TOKEN-DE-LONGA-DURACAO-DO-HOME-ASSISTANT"
+  },
+  "phonebox": {
+    "url": "https://192.168.31.154:8766",
+    "key": "alexa-lembretes",
+    "token": "COLE-AQUI-A-WEBHOOK-KEY-DO-PHONEBOX",
+    "insecureTls": true
+  },
+  "title": "Lembretes Alexa",
+  "icon": "\u23f0",
+  "intervalSeconds": 60,
+  "maxItems": 12,
+  "showDevice": true,
+  "kinds": {
+    "reminder": true,
+    "alarm": true,
+    "timer": false
+  },
+  "devices": [],
+  "extraEntities": []
+}

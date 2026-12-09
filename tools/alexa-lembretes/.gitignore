@@ -1,0 +1,4 @@
+# guarda o token do Home Assistant e a webhook key: nunca versionar
+config.json
+config/
+__pycache__/
