@@ -36,7 +36,7 @@ Copie `config.exemplo.json` para `config.json` e preencha:
 | `phonebox.key` | Chave do widget; precisa bater com a do painel |
 | `phonebox.token` | Webhook key do PhoneBox — obrigatória quando não é `127.0.0.1` |
 | `phonebox.insecureTls` | `true` na porta 8766: o agente usa certificado próprio |
-| `devices` | Limita a alguns Echos, ex.: `["Echo Show 5"]`. Vazio = todos |
+| `devices` | Limita a alguns Echos, ex.: `["Echo Show 5"]`. Aceita o nome do app da Alexa ou o entity_id. Vazio = todos |
 | `kinds` | Liga/desliga `reminder`, `alarm` e `timer` |
 | `showDevice` | Mostra de qual Echo veio cada item |
 | `intervalSeconds` | Intervalo entre publicações (mínimo 15) |
@@ -58,19 +58,38 @@ exato que iria para o painel. Se não achar nenhum sensor, ele lista os
 
 No Windows, `iniciar-alexa-lembretes.bat` sobe a ponte sem janela.
 
-## No servidor (Docker)
+## No servidor (Portainer / Docker)
 
-O container não enxerga o `127.0.0.1` do seu PC, então aponte `phonebox.url` para
-o endereço de rede do agente (`https://<ip-do-pc>:8766`) com a webhook key e
-`insecureTls: true`.
+A ponte também se configura por variáveis de ambiente, que têm precedência sobre
+o arquivo. Assim a stack no Portainer guarda os tokens fora do Git:
+
+**Stacks → Add stack → Repository**
+
+| Campo | Valor |
+|---|---|
+| Repository URL | `https://github.com/duartefilipe/phonebox` |
+| Compose path | `tools/alexa-lembretes/docker-compose.yml` |
+| Environment variables | veja `stack.env.exemplo` |
+
+As variáveis seguem o padrão `ALEXA_LEMBRETES_*` (`HA_URL`, `HA_TOKEN`,
+`PHONEBOX_URL`, `PHONEBOX_TOKEN`, `PHONEBOX_INSECURE_TLS`, `DEVICES`…).
+
+Por linha de comando funciona igual:
 
 ```sh
-mkdir -p config && cp config.exemplo.json config/config.json   # edite os tokens
-docker compose up -d --build
+docker compose --env-file stack.env up -d --build
 docker compose logs -f
 ```
 
-O `config/` é montado como somente-leitura e está no `.gitignore`.
+Dois cuidados de rede quando a ponte roda no servidor:
+
+- **Home Assistant**: use o IP da LAN (`http://192.168.31.229:8123`). Dentro do
+  container, `127.0.0.1` seria o próprio container.
+- **PhoneBox**: se o agente está noutra máquina, use a porta da rede local
+  (`https://<ip-do-pc>:8766`) com a webhook key e `insecureTls`, pois o agente
+  usa certificado próprio. **O firewall da máquina do agente precisa aceitar
+  essa conexão**: no Windows, uma rede marcada como *Pública* descarta os pacotes
+  do servidor mesmo com as regras do PhoneBox ativas.
 
 ## O widget
 

@@ -85,9 +85,61 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
+ENV_PREFIX = "ALEXA_LEMBRETES_"
+
+
+def env_overrides(cfg):
+    """
+    Deixa as variaveis de ambiente mandarem no arquivo, para a stack do Portainer
+    guardar os segredos fora do Git. Ex.: ALEXA_LEMBRETES_HA_TOKEN.
+    """
+    def put(path, value, cast=str):
+        if value is None or value == "":
+            return
+        try:
+            value = cast(value)
+        except (TypeError, ValueError):
+            log(f"valor invalido em {ENV_PREFIX}{path}: {value!r}")
+            return
+        target = cfg
+        for key in path[:-1]:
+            target = target.setdefault(key, {})
+        target[path[-1]] = value
+
+    def flag(text):
+        return str(text).strip().lower() in ("1", "true", "yes", "on", "sim")
+
+    def listed(text):
+        return [p.strip() for p in str(text).split(",") if p.strip()]
+
+    env = os.environ.get
+    put(["homeAssistant", "url"], env(ENV_PREFIX + "HA_URL"))
+    put(["homeAssistant", "token"], env(ENV_PREFIX + "HA_TOKEN"))
+    put(["phonebox", "url"], env(ENV_PREFIX + "PHONEBOX_URL"))
+    put(["phonebox", "key"], env(ENV_PREFIX + "PHONEBOX_KEY"))
+    put(["phonebox", "token"], env(ENV_PREFIX + "PHONEBOX_TOKEN"))
+    put(["phonebox", "insecureTls"], env(ENV_PREFIX + "PHONEBOX_INSECURE_TLS"), flag)
+    put(["title"], env(ENV_PREFIX + "TITLE"))
+    put(["intervalSeconds"], env(ENV_PREFIX + "INTERVAL"), int)
+    put(["maxItems"], env(ENV_PREFIX + "MAX_ITEMS"), int)
+    put(["showDevice"], env(ENV_PREFIX + "SHOW_DEVICE"), flag)
+    put(["devices"], env(ENV_PREFIX + "DEVICES"), listed)
+    for kind in ("reminder", "alarm", "timer"):
+        put(["kinds", kind], env(f"{ENV_PREFIX}{kind.upper()}S"), flag)
+    return cfg
+
+
 def load_config():
     if not CONFIG_PATH.exists():
-        CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2, ensure_ascii=False), encoding="utf-8")
+        # com as variaveis de ambiente da stack o arquivo e dispensavel
+        if os.environ.get(ENV_PREFIX + "HA_TOKEN"):
+            return env_overrides(json.loads(json.dumps(DEFAULT_CONFIG)))
+        try:
+            CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2, ensure_ascii=False), encoding="utf-8")
+        except OSError as ex:
+            log(f"nao consegui criar {CONFIG_PATH}: {ex}")
+            return None
         log(f"config criado em {CONFIG_PATH} - preencha homeAssistant.token e rode de novo")
         return None
     # utf-8-sig: o Bloco de Notas e o PowerShell gravam um BOM que o utf-8 puro recusa
@@ -105,7 +157,7 @@ def load_config():
             merged[key].update(value)
         else:
             merged[key] = value
-    return merged
+    return env_overrides(merged)
 
 
 def http_json(url, token=None, method="GET", payload=None, timeout=10, insecure=False):
@@ -140,11 +192,21 @@ def wanted_suffixes(cfg):
     return pairs
 
 
-def device_allowed(cfg, entity_id):
-    names = [str(n).strip().lower().replace(" ", "_") for n in cfg.get("devices") or [] if str(n).strip()]
-    if not names:
+def device_allowed(cfg, entity_id, device_name=""):
+    """
+    Filtra pelos Echos escolhidos em "devices". O nome que aparece no app da Alexa
+    ("Echo Show 5") costuma ser o friendly_name, enquanto o entity_id pode ser bem
+    diferente ("2o_echo_show_de_filipe"), entao os dois contam.
+    """
+    wanted = [str(n).strip().lower() for n in cfg.get("devices") or [] if str(n).strip()]
+    if not wanted:
         return True
-    return any(n in entity_id.lower() for n in names)
+    alvo = entity_id.lower()
+    nome = str(device_name or "").strip().lower()
+    for name in wanted:
+        if name in nome or name.replace(" ", "_") in alvo:
+            return True
+    return False
 
 
 def pretty_device(entity_id, suffix, friendly):
@@ -240,9 +302,9 @@ def collect(cfg, states):
             kind = "reminder"
         if kind is None:
             continue
-        if not device_allowed(cfg, entity_id):
-            continue
         device = pretty_device(entity_id, suffix, attrs.get("friendly_name"))
+        if not device_allowed(cfg, entity_id, device):
+            continue
 
         entries = brief_entries(attrs)
         if not entries:

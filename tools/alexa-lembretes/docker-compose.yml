@@ -1,9 +1,25 @@
+# Stack do Portainer: Stacks > Add stack > Repository, apontando para este repo
+# com "Compose path" = tools/alexa-lembretes/docker-compose.yml.
+# Defina os tokens em "Environment variables" da stack (NAO no git); veja stack.env.exemplo.
 services:
   alexa-lembretes:
+    # Sem "image:": a imagem e sempre construida a partir do repositorio.
     build: .
-    image: alexa-lembretes:latest
+    pull_policy: build
     container_name: alexa-lembretes
     restart: unless-stopped
-    volumes:
-      # coloque o config.json (a partir do config.exemplo.json) nesta pasta do servidor
-      - ./config:/config:ro
+    environment:
+      ALEXA_LEMBRETES_HA_URL: ${ALEXA_LEMBRETES_HA_URL:?defina a URL do Home Assistant}
+      ALEXA_LEMBRETES_HA_TOKEN: ${ALEXA_LEMBRETES_HA_TOKEN:?defina o token do Home Assistant}
+      ALEXA_LEMBRETES_PHONEBOX_URL: ${ALEXA_LEMBRETES_PHONEBOX_URL:?defina a URL do PhoneBox}
+      ALEXA_LEMBRETES_PHONEBOX_KEY: ${ALEXA_LEMBRETES_PHONEBOX_KEY:-alexa-lembretes}
+      ALEXA_LEMBRETES_PHONEBOX_TOKEN: ${ALEXA_LEMBRETES_PHONEBOX_TOKEN:-}
+      ALEXA_LEMBRETES_PHONEBOX_INSECURE_TLS: ${ALEXA_LEMBRETES_PHONEBOX_INSECURE_TLS:-false}
+      ALEXA_LEMBRETES_INTERVAL: ${ALEXA_LEMBRETES_INTERVAL:-60}
+      ALEXA_LEMBRETES_MAX_ITEMS: ${ALEXA_LEMBRETES_MAX_ITEMS:-12}
+      ALEXA_LEMBRETES_SHOW_DEVICE: ${ALEXA_LEMBRETES_SHOW_DEVICE:-true}
+      ALEXA_LEMBRETES_REMINDERS: ${ALEXA_LEMBRETES_REMINDERS:-true}
+      ALEXA_LEMBRETES_ALARMS: ${ALEXA_LEMBRETES_ALARMS:-true}
+      ALEXA_LEMBRETES_TIMERS: ${ALEXA_LEMBRETES_TIMERS:-false}
+      ALEXA_LEMBRETES_DEVICES: ${ALEXA_LEMBRETES_DEVICES:-}
+      TZ: ${TZ:-America/Sao_Paulo}
